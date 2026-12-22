@@ -29,6 +29,7 @@ add_executable(swracer
   src/runtime/host.c
   src/runtime/sound.c
   ${PCRECOMP}/runtime/native32/native32.c
+  ${PCRECOMP}/runtime/native32/modules32.c
   ${PCRECOMP}/runtime/recomp32/image_loader.c
   ${PCRECOMP}/runtime/recomp32/recomp_trace.c
 )
@@ -38,10 +39,12 @@ target_include_directories(swracer PRIVATE
   src/runtime src/recomp/gen ${PCRECOMP}/runtime ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
 # RECOMP_RETADDR=0u: a stack imbalance during bring-up leaks a harmless 0, not
 # 0xDEAD0000 into a size argument (forcecommander).
-target_compile_definitions(swracer PRIVATE RECOMP_RETADDR=0u _CRT_SECURE_NO_WARNINGS
+# RECOMP_YIELD_EVERY: Smush.dll waits for its own timer thread in a loop that
+# makes no native call; at the default (0x10000) the movies ran at a third.
+target_compile_definitions(swracer PRIVATE RECOMP_RETADDR=0u RECOMP_YIELD_EVERY=0x100u _CRT_SECURE_NO_WARNINGS
                                           RECOMP_FLAT_MEMORY RECOMP_LOCAL_REGS)
-# Linked high and not relocatable, so SWEP1RCR.EXE's 0x00400000..0x00ED0000 is
-# free for the guest image. /NXCOMPAT is load-bearing: a native call into
+# Linked high and not relocatable, so SWEP1RCR.EXE's 0x00400000..0x00ED0000 and
+# 0x20000000..0x23000000 (its DLLs) are free. /NXCOMPAT is load-bearing: a native call into
 # guest code faults, and that fault is the callback trampoline.
 target_link_options(swracer PRIVATE /BASE:0x60000000 /FIXED:NO /DYNAMICBASE:NO
                                    /NXCOMPAT /LARGEADDRESSAWARE /STACK:0x40000 /MANIFESTUAC:NO)

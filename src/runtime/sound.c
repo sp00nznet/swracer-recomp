@@ -7,9 +7,9 @@
  * secondary buffer it fills and Plays. So the tap is a mixer of its own: at
  * each Play the buffer's samples (as they are then) are mixed into a 22050 Hz mono
  * timeline at the moment of the Play, at the buffer's volume. A looping
- * buffer counts once, and a streamed one (refilled while it plays) only
- * with what it held at its Play: enough to hear which sounds played when,
- * not a recording. The file is written again every few seconds, since the
+ * buffer counts once, and what is written into it while it loops (Smush
+ * streams the movies' sound so) is mixed in as it is written: enough to hear
+ * which sounds played when, not a recording. The file is written again every few seconds, since the
  * run is stopped from outside.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -39,7 +39,7 @@ typedef HRESULT (WINAPI *getvol_t)(void*, LONG*);
 typedef HRESULT (WINAPI *lock_t)(void*, DWORD, DWORD, void**, DWORD*, void**, DWORD*, DWORD);
 typedef HRESULT (WINAPI *unlock_t)(void*, void*, DWORD, void*, DWORD);
 static csb_t g_csb;
-static struct { void** vt; play_t real; } g_play[4];   /* Play in each buffer class's vtable */
+static struct { void** vt; play_t real; unlock_t unlock; } g_play[4];   /* each buffer class's vtable */
 
 static void* vt_hook(void** vt, int i, void* fn) {
     DWORD old;
@@ -51,36 +51,52 @@ static void* vt_hook(void** vt, int i, void* fn) {
 }
 #define VT(b, i) ((*(void***)(b))[i])
 
-static void mix(void* b) {
+/* `bytes` of buffer b's samples, at this moment of the timeline. */
+static void mix(void* b, const void* data, DWORD bytes) {
     WAVEFORMATEX f;
-    DWORD got, n1 = 0, n2 = 0;
-    void *p1 = NULL, *p2 = NULL;
+    DWORD got;
     LONG vol = 0;
     if (((getfmt_t)VT(b, 5))(b, &f, sizeof f, &got) != S_OK || f.wFormatTag != WAVE_FORMAT_PCM ||
         (f.wBitsPerSample != 8 && f.wBitsPerSample != 16) || !f.nChannels || !f.nSamplesPerSec) return;
     ((getvol_t)VT(b, 7))(b, &vol);           /* hundredths of a dB, 0 loudest */
     double gain = pow(10.0, vol / 2000.0);
-    if (((lock_t)VT(b, 11))(b, 0, 0, &p1, &n1, &p2, &n2, 2 /* DSBLOCK_ENTIREBUFFER */) != S_OK) return;
     int frame = f.nChannels * f.wBitsPerSample / 8;
-    long frames = (long)(n1 / frame), at = (long)((GetTickCount() - g_t0) * (RATE / 1000.0));
+    long frames = (long)(bytes / frame), at = (long)((GetTickCount() - g_t0) * (RATE / 1000.0));
     long out = (long)((double)frames * RATE / f.nSamplesPerSec);
     EnterCriticalSection(&g_lock);
     for (long i = 0; i < out && at + i < (long)RATE * SECONDS; i++) {
-        const uint8_t* s = (const uint8_t*)p1 + (long)((double)i * f.nSamplesPerSec / RATE) * frame;
+        const uint8_t* s = (const uint8_t*)data + (long)((double)i * f.nSamplesPerSec / RATE) * frame;
         int v = f.wBitsPerSample == 16 ? *(const int16_t*)s : (s[0] - 128) * 256;   /* the first channel */
         g_mix[at + i] += (int32_t)(v * gain);
     }
     if (at + out > g_end) g_end = at + out < (long)RATE * SECONDS ? at + out : (long)RATE * SECONDS;
     g_plays++;
     LeaveCriticalSection(&g_lock);
-    ((unlock_t)VT(b, 19))(b, p1, n1, p2, n2);
+}
+
+static int class_of(void* b) {
+    for (int i = 0; i < 4; i++) if (g_play[i].vt == *(void***)b) return i;
+    return 0;                                /* not reached: only hooked classes call */
+}
+
+static HRESULT WINAPI hook_Unlock(void* b, void* p1, DWORD n1, void* p2, DWORD n2) {
+    DWORD st = 0;
+    if (((HRESULT (WINAPI*)(void*, DWORD*))VT(b, 9))(b, &st) == S_OK && (st & 4 /* DSBSTATUS_LOOPING */)) {
+        if (n1) mix(b, p1, n1);
+        if (p2 && n2) mix(b, p2, n2);        /* ponytail: on top of p1's start, not after it */
+    }
+    return g_play[class_of(b)].unlock(b, p1, n1, p2, n2);
 }
 
 static HRESULT WINAPI hook_Play(void* b, DWORD r1, DWORD prio, DWORD flags) {
-    play_t real = NULL;
-    for (int i = 0; i < 4; i++) if (g_play[i].vt == *(void***)b) real = g_play[i].real;
-    mix(b);
-    return real(b, r1, prio, flags);
+    int k = class_of(b);
+    void *p1 = NULL, *p2 = NULL;
+    DWORD n1 = 0, n2 = 0;
+    if (((lock_t)VT(b, 11))(b, 0, 0, &p1, &n1, &p2, &n2, 2 /* DSBLOCK_ENTIREBUFFER */) == S_OK) {
+        mix(b, p1, n1);
+        g_play[k].unlock(b, p1, n1, p2, n2);
+    }
+    return g_play[k].real(b, r1, prio, flags);
 }
 
 static void hook_buffer(void* b) {
@@ -89,6 +105,7 @@ static void hook_buffer(void* b) {
         if (!g_play[i].vt) {
             g_play[i].vt = *(void***)b;
             g_play[i].real = (play_t)vt_hook(g_play[i].vt, 12, (void*)hook_Play);
+            g_play[i].unlock = (unlock_t)vt_hook(g_play[i].vt, 19, (void*)hook_Unlock);
             return;
         }
     }
@@ -128,12 +145,14 @@ static DWORD WINAPI writer(LPVOID unused) {
 
 void sound_ds(void* ds);
 /* Smush.dll's DirectSoundCreate (DSOUND.dll #1), for the movies' sound. */
-HRESULT WINAPI tap_DirectSoundCreate(const GUID* dev, void** out, void* outer) {
+void shim_DirectSoundCreate(void) {
     static create_t real;
+    uint32_t a0 = MEM32(g_esp + 4), a1 = MEM32(g_esp + 8), a2 = MEM32(g_esp + 12);
+    void** out = (void**)(uintptr_t)a1;
     if (!real) real = (create_t)GetProcAddress(LoadLibraryA("dsound.dll"), "DirectSoundCreate");
-    HRESULT r = real ? real(dev, out, outer) : E_FAIL;
-    if (r == S_OK) sound_ds(*out);
-    return r;
+    g_eax = (uint32_t)real((const GUID*)(uintptr_t)a0, out, (void*)(uintptr_t)a2);
+    if (g_eax == S_OK) sound_ds(*out);
+    g_esp += 4 + 12;
 }
 
 /* An IDirectSound however it was made: a3dapi.dll makes its own with

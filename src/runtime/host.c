@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <stdio.h>
+#include <tlhelp32.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -31,11 +32,22 @@
 #include "gpu3d/d3d6.h"
 #include "present/present.h"
 
-extern const uint32_t racer_entry_va;      /* recomp_dispatch.c */
-
 #define RACER_BASE 0x00400000u
+#define A3D_BASE   0x22000000u
+
+/* The game's modules, each rebased and lifted (tools/catalog.py's MODULES). */
+static native32_module_t g_mods[] = {
+    { "SWEP1RCR.EXE", RACER_BASE },
+    { "Smush.dll",    0x20000000u },        /* the movies (LucasArts) */
+    { "IFORCE2.dll",  0x21000000u },        /* force feedback effects (Immersion) */
+    { "a3dapi.dll",   A3D_BASE },           /* the sound (Aureal A3D 2.0) */
+};
+static const uint32_t g_span[] = { 0xAD0000, 0x54000, 0x17000, 0x4A000 };   /* each SizeOfImage */
+#define NMODS ((int)(sizeof g_mods / sizeof g_mods[0]))
 
 static DWORD g_watchdog_s;
+static uint32_t g_peek[16];        /* --peek VA: guest words the watchdog prints */
+static int g_peek_n;
 static HANDLE g_wd_err;            /* stderr's handle, for the watchdog */
 
 /* Log lines go straight to the handle, not through the CRT's
@@ -60,33 +72,6 @@ static char  g_guest_exe[MAX_PATH], g_guest_cmdline[MAX_PATH + 3];
 #define RET(v, nargs) do { g_eax = (uint32_t)(v); g_esp += 4 + 4 * (nargs); } while (0)
 
 /* ------------------------------------------------------------- the guest */
-
-/* The guest is SWEP1RCR.EXE in the game folder, not this host: its hInstance
- * (the icon, the version resource) is GetModuleHandleA(NULL). */
-static void shim_GetModuleHandleA(void) {
-    uint32_t name = ARG(0);
-    RET(name ? (uint32_t)(uintptr_t)GetModuleHandleA((const char*)(uintptr_t)name) : RACER_BASE, 1);
-}
-
-/* GetModuleFileNameA for the guest's handle (or NULL): SWEP1RCR.EXE, not
- * this host. -1 if h is some other module. */
-static int guest_file_name(uint32_t h, char* out, uint32_t size) {
-    if (h != 0 && h != RACER_BASE) return -1;
-    uint32_t n = (uint32_t)strlen(g_guest_exe);
-    if (size) {
-        if (n >= size) n = size - 1;
-        memcpy(out, g_guest_exe, n);
-        out[n] = 0;
-    }
-    return (int)n;
-}
-
-static void shim_GetModuleFileNameA(void) {
-    uint32_t h = ARG(0), size = ARG(2);
-    char* out = (char*)(uintptr_t)ARG(1);
-    int n = guest_file_name(h, out, size);
-    RET(n >= 0 ? (uint32_t)n : GetModuleFileNameA((HMODULE)(uintptr_t)h, out, size), 3);
-}
 
 static void shim_GetCommandLineA(void) { RET((uintptr_t)g_guest_cmdline, 0); }
 
@@ -191,60 +176,14 @@ static void shim_PeekMessageA(void) {
     RET(PeekMessageA((LPMSG)(uintptr_t)ARG(0), (HWND)(uintptr_t)ARG(1), ARG(2), ARG(3), ARG(4)), 5);
 }
 
-HRESULT WINAPI tap_DirectSoundCreate(const GUID* dev, void** out, void* outer);   /* sound.c: --wav */
+void shim_DirectSoundCreate(void);   /* sound.c: --wav */
 void sound_tap(const char* path);
 void sound_ds(void* ds);
-
-/* Point one import of a natively loaded DLL at fn: by name, or "#N" for an
- * ordinal, from the DLL `from`. 0 if not found. */
-static int patch_import(HMODULE m, const char* from, const char* name, void* fn) {
-    uint8_t* b = (uint8_t*)m;
-    if (!b) return 0;
-    IMAGE_NT_HEADERS32* nt = (IMAGE_NT_HEADERS32*)(b + ((IMAGE_DOS_HEADER*)b)->e_lfanew);
-    IMAGE_DATA_DIRECTORY dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    for (IMAGE_IMPORT_DESCRIPTOR* d = (IMAGE_IMPORT_DESCRIPTOR*)(b + dd.VirtualAddress);
-         dd.VirtualAddress && d->Name; d++) {
-        if (_stricmp((char*)b + d->Name, from)) continue;
-        uint32_t* names = (uint32_t*)(b + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
-        uint32_t* iat = (uint32_t*)(b + d->FirstThunk);
-        for (int i = 0; names[i]; i++) {
-            if (IMAGE_SNAP_BY_ORDINAL32(names[i]) ? name[0] != '#' || atoi(name + 1) != (int)IMAGE_ORDINAL32(names[i])
-                                                  : strcmp(((IMAGE_IMPORT_BY_NAME*)(b + names[i]))->Name, name) != 0)
-                continue;
-            DWORD old;
-            VirtualProtect(&iat[i], 4, PAGE_READWRITE, &old);
-            iat[i] = (uint32_t)(uintptr_t)fn;
-            VirtualProtect(&iat[i], 4, old, &old);
-            return 1;
-        }
-    }
-    fprintf(stderr, "  warning: no import %s!%s to patch\n", from, name);
-    return 0;
-}
 
 /* The game's sound is all Aureal A3D 2.0, whose a3dapi.dll (on the disc, with
  * its own DirectSound mixing for other cards) the installer registered as a
  * COM server. Nothing is registered here: its class comes straight from the
- * DLL in the game's folder. A3D's own settings are read, never written, and
- * it starts no program (its splash). */
-static LONG WINAPI ro_RegOpenKeyExA(HKEY k, LPCSTR sub, DWORD opt, REGSAM sam, PHKEY out) {
-    (void)sam;
-    return RegOpenKeyExA(k, sub, opt, KEY_READ, out);
-}
-static LONG WINAPI no_RegCreateKeyExA(HKEY k, LPCSTR sub, DWORD r, LPSTR cls, DWORD opt, REGSAM sam,
-                                      LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp) {
-    (void)k, (void)sub, (void)r, (void)cls, (void)opt, (void)sam, (void)sa, (void)out, (void)disp;
-    return ERROR_ACCESS_DENIED;
-}
-static LONG WINAPI no_RegSetValueExA(HKEY k, LPCSTR n, DWORD r, DWORD t, const BYTE* d, DWORD c) {
-    (void)k, (void)n, (void)r, (void)t, (void)d, (void)c;
-    return ERROR_ACCESS_DENIED;
-}
-static UINT WINAPI no_WinExec(LPCSTR cmd, UINT show) {
-    (void)show;
-    fprintf(stderr, "[a3d] WinExec(%s) not run\n", cmd);
-    return ERROR_FILE_NOT_FOUND;
-}
+ * lifted DLL. */
 static HRESULT WINAPI tap_CoCreateInstance(const CLSID* c, LPUNKNOWN outer, DWORD ctx, const IID* iid, void** out) {
     static const GUID clsid_ds = { 0x47D4D946, 0x62E8, 0x11CF, { 0x93, 0xBC, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
     HRESULT hr = CoCreateInstance(c, outer, ctx, iid, out);
@@ -252,27 +191,23 @@ static HRESULT WINAPI tap_CoCreateInstance(const CLSID* c, LPUNKNOWN outer, DWOR
     return hr;
 }
 static HRESULT a3d_create(const CLSID* c, LPUNKNOWN outer, const IID* iid, void** out) {
-    static HRESULT (WINAPI *get)(const CLSID*, const IID*, void**);
     IClassFactory* f = NULL;
-    if (!get) {
-        char path[MAX_PATH];
-        _snprintf(path, sizeof path - 1, "%sa3dapi.dll", g_game);
-        HMODULE m = LoadLibraryA(path);
-        if (!m) return REGDB_E_CLASSNOTREG;
-        patch_import(m, "ADVAPI32.dll", "RegOpenKeyExA", ro_RegOpenKeyExA);
-        patch_import(m, "ADVAPI32.dll", "RegCreateKeyExA", no_RegCreateKeyExA);
-        patch_import(m, "ADVAPI32.dll", "RegSetValueExA", no_RegSetValueExA);
-        patch_import(m, "KERNEL32.dll", "WinExec", no_WinExec);
-        patch_import(m, "ole32.dll", "CoCreateInstance", tap_CoCreateInstance);
-        *(FARPROC*)&get = GetProcAddress(m, "DllGetClassObject");
-    }
-    HRESULT hr = get ? get(c, &IID_IClassFactory, (void**)&f) : REGDB_E_CLASSNOTREG;
+    if (!native32_attach(A3D_BASE)) return REGDB_E_CLASSNOTREG;
+    /* A guest address called as native code: native32's callback trampoline runs its lift. */
+    HRESULT (WINAPI *get)(const CLSID*, const IID*, void**) =
+        (HRESULT (WINAPI*)(const CLSID*, const IID*, void**))(uintptr_t)native32_export(A3D_BASE, "DllGetClassObject");
+    HRESULT hr = get(c, &IID_IClassFactory, (void**)&f);
     if (hr == S_OK) {
         hr = IClassFactory_CreateInstance(f, outer, iid, out);
         IClassFactory_Release(f);
     }
-    fprintf(stderr, "[a3d] a3dapi.dll from the game's folder: %08lX\n", hr);
+    fprintf(stderr, "[a3d] a3dapi.dll's class object: %08lX\n", hr);
     return hr;
+}
+/* A3D starts its splash screen program; it is not on the disc. */
+static void shim_WinExec(void) {
+    fprintf(stderr, "[a3d] WinExec(%s) not run\n", (const char*)(uintptr_t)ARG(0));
+    RET(ERROR_FILE_NOT_FOUND, 2);
 }
 static void shim_CoCreateInstance(void) {
     static const GUID clsid_a3d = { 0x92FA2C24, 0x253C, 0x11D2, { 0x90, 0xFB, 0x00, 0x60, 0x08, 0xA1, 0xF4, 0x41 } };
@@ -297,7 +232,9 @@ static int registry(const char* file) {
     int n = 0;
     FILE* f = fopen(file, "r");
     if (f) {        /* the game's own values, less the paths and what --set names */
-        while (n < 256 && fgets(keep[n], sizeof keep[n], f)) {
+        for (int ours = 0; n < 256 && fgets(keep[n], sizeof keep[n], f); ) {
+            if (keep[n][0] == '[') ours = strstr(keep[n], "v1.0]") != NULL;
+            if (!ours) continue;
             int drop = keep[n][0] != '"' || !strncmp(keep[n], "\"CD Path\"", 9) || !strncmp(keep[n], "\"Install Path\"", 14);
             for (int i = 0; i < g_nset; i++) {
                 size_t k = strcspn(g_set[i], "=");
@@ -316,6 +253,8 @@ static int registry(const char* file) {
         char* eq = strchr(g_set[i], '=');
         if (eq) fprintf(f, "\"%.*s\"=dword:%08lx\n", (int)(eq - g_set[i]), g_set[i], strtoul(eq + 1, NULL, 0));
     }
+    /* A3D's settings: private too, and empty (its defaults). */
+    fprintf(f, "\n[HKEY_LOCAL_MACHINE\\Software\\Aureal]\n\n[HKEY_CURRENT_USER\\Software\\Aureal]\n");
     fclose(f);
     return native32_registry(file);
 }
@@ -323,13 +262,13 @@ static int registry(const char* file) {
 static native32_shim_t g_shims[] = {
     { "PeekMessageA", shim_PeekMessageA },
     { "CoCreateInstance", shim_CoCreateInstance },
+    { "DSOUND.dll#1", shim_DirectSoundCreate },
+    { "WinExec", shim_WinExec },
     { "DirectDrawCreate", shim_DirectDrawCreate },
     { "GetDriveTypeA", shim_GetDriveTypeA },
     { "GetVolumeInformationA", shim_GetVolumeInformationA },
     { "MessageBoxA", shim_MessageBoxA },
     { "CreateFileA", shim_CreateFileA },
-    { "GetModuleHandleA", shim_GetModuleHandleA },
-    { "GetModuleFileNameA", shim_GetModuleFileNameA },
     { "GetCommandLineA", shim_GetCommandLineA },
     { "ExitProcess", shim_ExitProcess },
 };
@@ -545,31 +484,45 @@ static BOOL CALLBACK list_window(HWND w, LPARAM unused) {
     return TRUE;
 }
 
+/* One thread's place: its eip and the return-address candidates on its stack. */
+static void wd_thread(DWORD tid) {
+    HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, tid);
+    CONTEXT c = { 0 };
+    c.ContextFlags = CONTEXT_CONTROL;
+    static uint32_t stk[200];
+    SIZE_T got = 0;
+    if (!t || SuspendThread(t) == (DWORD)-1) return;
+    if (GetThreadContext(t, &c))
+        ReadProcessMemory(GetCurrentProcess(), (void*)(uintptr_t)c.Esp, stk, sizeof stk, &got);
+    ResumeThread(t);                         /* before anything that may want a lock it holds */
+    HMODULE in;
+    char mod[MAX_PATH], *name;
+    int shown = 0;
+    for (int i = -1; i < 200 && shown < 14; i++) {
+        uint32_t v = i < 0 ? c.Eip : (SIZE_T)i < got / 4 ? stk[i] : 0;
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                (LPCSTR)(uintptr_t)v, &in) || !GetModuleFileNameA(in, mod, sizeof mod)) continue;
+        name = strrchr(mod, '\\') + 1;
+        if (i < 0) wd_print("[watchdog] thread %lu%s at %s+0x%X, stack:", tid,
+                            tid == GetThreadId(g_main_thread) ? " (main)" : "", name, (unsigned)(v - (uintptr_t)in));
+        else wd_print(" %s+%X", name, (unsigned)(v - (uintptr_t)in));
+        shown++;
+    }
+    wd_print("\n");
+}
+
 static DWORD WINAPI watchdog(LPVOID unused) {
     (void)unused;
     Sleep(g_watchdog_s * 1000);
-    /* Where the guest's thread is now: a hang inside a native call shows here. */
-    CONTEXT c = { 0 };
-    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-    SuspendThread(g_main_thread);
+    /* Where every thread is now: a hang inside a native call shows here. */
     wd_print("\n[watchdog] %lu s: in sub_%08X, last native call %s, %u indirect calls\n",
              g_watchdog_s, g_cur_func, g_cur_import, g_icall_count);
-    if (GetThreadContext(g_main_thread, &c)) {
-        HMODULE in = NULL;
-        char mod[MAX_PATH] = "?";
-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               (LPCSTR)(uintptr_t)c.Eip, &in))
-            GetModuleFileNameA(in, mod, sizeof mod);
-        wd_print("[watchdog] main thread at %08lX (%s+0x%X) esp=%08lX eax=%08lX ecx=%08lX\n", c.Eip, mod,
-                 (unsigned)(c.Eip - (uintptr_t)in), c.Esp, c.Eax, c.Ecx);
-        for (int i = 0; i < 48; i++) {          /* return-address candidates on its stack */
-            uint32_t v = ((uint32_t*)(uintptr_t)c.Esp)[i];
-            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   (LPCSTR)(uintptr_t)v, &in) && GetModuleFileNameA(in, mod, sizeof mod))
-                wd_print("    [esp+%02X] %08X %s+0x%X\n", i * 4, v, strrchr(mod, '\\') + 1,
-                         (unsigned)(v - (uintptr_t)in));
-        }
-    } else wd_print("[watchdog] no context (%lu)\n", GetLastError());
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 te = { sizeof te };
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+        if (te.th32OwnerProcessID == GetCurrentProcessId() && te.th32ThreadID != GetCurrentThreadId())
+            wd_thread(te.th32ThreadID);
+    for (int i = 0; i < g_peek_n; i++) wd_print("[watchdog] [%08X] = %08X\n", g_peek[i], MEM32(g_peek[i]));
     EnumWindows(list_window, 0);
     native32_dump_icalls(8);
     recomp_dump_trace("watchdog");
@@ -579,7 +532,7 @@ static DWORD WINAPI watchdog(LPVOID unused) {
 }
 
 static int host_main(int argc, char** argv) {
-    const char* game = "game";
+    const char *game = "game", *mods = "work\\rebased";
     const char* guest_args = "";
     int run = 0;
     /* Redirected stderr is block-buffered, and the guest can end the process
@@ -606,6 +559,8 @@ static int host_main(int argc, char** argv) {
         if (!strcmp(argv[i], "--run")) run = 1;
         else if (!strcmp(argv[i], "--headless")) ;
         else if (!strcmp(argv[i], "--game") && i + 1 < argc) game = argv[++i];
+        else if (!strcmp(argv[i], "--rebased") && i + 1 < argc) mods = argv[++i];
+        else if (!strcmp(argv[i], "--peek") && i + 1 < argc && g_peek_n < 16) g_peek[g_peek_n++] = strtoul(argv[++i], NULL, 16);
         else if (!strcmp(argv[i], "--watchdog") && i + 1 < argc) g_watchdog_s = strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--shot") && i + 2 < argc && g_shots < 32) {
             g_shot_s[g_shots] = (DWORD)(atof(argv[++i]) * 1000);
@@ -628,7 +583,7 @@ static int host_main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
         else {
-            printf("usage: swracer [--run] [--headless] [--game DIR] [--watchdog S] [--shot S FILE.bmp]\n"
+            printf("usage: swracer [--run] [--headless] [--game DIR] [--rebased DIR] [--watchdog S] [--peek VA] [--shot S FILE.bmp]\n"
                    "              [--key DIK@S[+MS]] [--click X,Y@S] [--activate S] [--set NAME=N]\n"
                    "              [--d3d6-log] [--wav FILE] [--classic] [--fullscreen] [--native-trace] [--callbacks] [-- \"GUEST ARGS\"]\n"
                    "  without --run: map and bind SWEP1RCR.EXE, then stop (no window)\n");
@@ -642,27 +597,30 @@ static int host_main(int argc, char** argv) {
     _snprintf(g_guest_exe, sizeof g_guest_exe - 1, "%sSWEP1RCR.EXE", g_game);
     _snprintf(g_guest_cmdline, sizeof g_guest_cmdline - 1, "\"%s\" %s", g_guest_exe, guest_args);
 
-    if (run) native32_hold_image(g_guest_exe, RACER_BASE);
-    SetDllDirectoryA(g_game);         /* Smush.dll and IFORCE2.dll, from the game's folder */
+    char dir[MAX_PATH], exe[MAX_PATH], gnome[MAX_PATH];
+    GetFullPathNameA(mods, sizeof dir - 16, dir, NULL);
+    _snprintf(exe, sizeof exe - 1, "%s\\SWEP1RCR.EXE", dir);
+    _snprintf(gnome, sizeof gnome - 1, "%s\\gnome", g_disc);
+    for (int i = 1; i < NMODS; i++) native32_hold_range(g_mods[i].base, g_span[i]);
+    native32_hold_image(exe, RACER_BASE);
     native32_init();
     if (!g_classic) present_dpi_aware();
     native32_on_present(on_present);
     AddVectoredExceptionHandler(0, crash);
     printf("Episode I Racer recomp host%s\n  lifted functions in dispatch: %u\n",
            g_headless ? " (headless)" : "", recomp_dispatch_count);
-    uint32_t span = native32_map(g_guest_exe, RACER_BASE);
-    if (!span) { fprintf(stderr, "cannot map %s at 0x%08X\n", g_guest_exe, RACER_BASE); return 1; }
-    printf("  mapped SWEP1RCR.EXE: 0x%08X-0x%08X\n", RACER_BASE, RACER_BASE + span);
+    if (!native32_modules_map(dir, gnome, g_mods, NMODS)) return 1;
     char reg[MAX_PATH];
     GetModuleFileNameA(NULL, reg, sizeof reg);
     strcpy(strrchr(reg, '\\') + 1, "swracer.reg");
     if (!registry(reg)) { fprintf(stderr, "cannot write %s\n", reg); return 1; }   /* never the real one */
-    int unresolved = native32_bind(RACER_BASE, g_shims, (int)(sizeof g_shims / sizeof g_shims[0]));
+    int unresolved = native32_modules_bind(g_shims, (int)(sizeof g_shims / sizeof g_shims[0]));
     printf("  imports bound, %d unresolved\n", unresolved);
     if (unresolved) return 1;
-    patch_import(GetModuleHandleA("Smush.dll"), "DSOUND.dll", "#1", tap_DirectSoundCreate);   /* the movies' sound */
+    IMAGE_NT_HEADERS32* nt = (IMAGE_NT_HEADERS32*)(uintptr_t)(RACER_BASE + MEM32(RACER_BASE + 0x3C));
+    uint32_t entry = RACER_BASE + nt->OptionalHeader.AddressOfEntryPoint;
     if (!run) {
-        printf("\n(dry run: image mapped and bound; --run enters 0x%08X)\n", racer_entry_va);
+        printf("\n(dry run: image mapped and bound; --run enters 0x%08X)\n", entry);
         return 0;
     }
     /* The game opens .\data\ relative to its own folder. */
@@ -674,8 +632,9 @@ static int host_main(int argc, char** argv) {
     if (g_shots) CloseHandle(CreateThread(NULL, 0, shot_thread, NULL, 0, NULL));
     for (int i = 0; i < g_ninput; i++) CloseHandle(CreateThread(NULL, 0x10000, input_thread, (void*)(intptr_t)i, 0, NULL));
     if (g_ninput) native32_input_synthetic(1);   /* the scripted keys reach DirectInput */
-    printf("  entering 0x%08X (%d shots, %d inputs)\n\n", racer_entry_va, g_shots, g_ninput);
-    native32_call_guest(racer_entry_va, 0, NULL);
+    printf("  entering 0x%08X (%d shots, %d inputs)\n\n", entry, g_shots, g_ninput);
+    if (!native32_attach_imports(RACER_BASE)) return 1;
+    native32_call_guest(entry, 0, NULL);
     printf("\nentry returned eax=%08X\n", g_eax);
     return (int)g_eax;
 }
