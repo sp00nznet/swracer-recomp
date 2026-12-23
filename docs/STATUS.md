@@ -27,7 +27,8 @@ Left tapped twice. Frames from gpu3d (`--shot`), not the screen.*
 | Settings | every screen opens (video, audio, joystick, mouse, keyboard, force feedback, load/save); OK keeps the video switches; a race runs with reflections, smoke and lens flares on | `img/options.png` |
 | Widescreen | 1280x720 and about 21:9: more track at the sides, the HUD unstretched | `img/widescreen.png` |
 | Window | on a VM's desktop: F11 to 1280x800 and back, F10 then W turns widescreen off and on in `swracer.ini`, a click opens Settings in the window and in fullscreen (the game's cursor follows the letterbox) | |
-| Xbox pad | a scripted XInput on a VM's desktop: A through the menus to the grid, 0 on the speedometer with the stick and triggers at rest, RT to 300, the stick steers | |
+| Xbox pad | a scripted XInput on a VM's desktop: A through the menus to the grid, 0 on the speedometer with the stick and triggers at rest, RT to 300, the stick steers. Under LT the speed falls faster than coasting (190, 79, 17), but the pod met a wall then, so the brake is likely, not proven | |
+| `Setup.cmd` | from a fresh clone on a test VM, with the disc's files: exit 0 in 3 minutes, all imports bound | |
 | `--classic` | a 640x480 picture, 4:3, raced for 15 s | |
 | Sound | the movies, the menus and the race all reach DirectSound: peaks to full scale in every 5 s of a 66 s run | `--wav` |
 | Speed | no GPU (WARP): 28 to 34 frames a second in a race at 1280x720, about 37 at 640x480; 10 to 17 with every video switch on, on a slower VM | `[fps]` lines |

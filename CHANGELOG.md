@@ -10,6 +10,7 @@ versions follow [SemVer](https://semver.org/).
   the HUD, menus and movies stay 4:3. F10 "Widescreen", `--4:3`.
 - An Xbox pad as the game's DirectInput joystick, analog, through
   `controller.ini`.
+- The first window is 16:9.
 - `--autopilot` (races through that joystick), `--size WxH`, the frame rate in
   the log every 10 s.
 - `--classic`: a 640x480 window, 4:3, the game's own filters. What it did before
@@ -32,4 +33,4 @@ versions follow [SemVer](https://semver.org/).
 - The menus' cursor was at the screen's place, not the window's.
 - Windows called the window "Not Responding" during the movies.
 - The game kept a core busy while paused behind another window.
-- The first window is 16:9.
+
