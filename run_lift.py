@@ -25,6 +25,27 @@ from catalog import MODULES, WORK   # noqa: E402
 
 OUT = os.path.join(HERE, 'src', 'recomp', 'gen')
 
+# Functions the host wraps: the lift is named lifted_XXXXXXXX, and the host has
+# the sub_XXXXXXXX every caller reaches.
+HOOKS = {0x48FD90: 'the camera frustum (src/runtime/wide.c)'}
+
+
+def name_hooks(folder):
+    left = set(HOOKS)
+    for fn in sorted(os.listdir(folder)):
+        path = os.path.join(folder, fn)
+        with open(path, encoding='utf-8', newline='') as f:
+            text = new = f.read()
+        for va in HOOKS:
+            if '\nvoid sub_%08X(void) {' % va in new:
+                new = new.replace('\nvoid sub_%08X(void) {' % va, '\nvoid lifted_%08X(void) {' % va)
+                left.discard(va)
+        if new != text:
+            with open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write(new)
+    if left:
+        sys.exit('hooked functions not in the lift: %s' % ', '.join('%08X' % va for va in left))
+
 
 def main():
     t0 = time.time()
@@ -36,6 +57,8 @@ def main():
             sys.exit('no catalog at %s -- run tools/catalog.py first' % cat)
         stats, entries = lift_image(os.path.join(WORK, 'rebased', name), cat,
                                     os.path.join(OUT, name.split('.')[0].lower()))
+        if name == 'SWEP1RCR.EXE':
+            name_hooks(os.path.join(OUT, name.split('.')[0].lower()))
         lifted[name] = {'stats': stats, 'entries': entries}
     json.dump(lifted, open(path, 'w'), indent=1)
     entries = sorted(e for m in lifted.values() for e in m['entries'])

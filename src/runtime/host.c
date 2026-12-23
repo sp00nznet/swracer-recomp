@@ -45,6 +45,9 @@ static native32_module_t g_mods[] = {
 static const uint32_t g_span[] = { 0xAD0000, 0x54000, 0x17000, 0x4A000 };   /* each SizeOfImage */
 #define NMODS ((int)(sizeof g_mods / sizeof g_mods[0]))
 
+extern int g_autopilot;            /* input.c */
+void input_start(int classic);
+
 static DWORD g_watchdog_s;
 static uint32_t g_peek[16];        /* --peek VA: guest words the watchdog prints */
 static int g_peek_n;
@@ -52,7 +55,7 @@ static HANDLE g_wd_err;            /* stderr's handle, for the watchdog */
 
 /* Log lines go straight to the handle, not through the CRT's
  * stderr: the stuck thread may hold its lock. */
-static void wd_print(const char* fmt, ...) {
+void wd_print(const char* fmt, ...) {
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
@@ -124,6 +127,13 @@ static void shim_CreateFileA(void) {
         return;
     }
     HANDLE h = CreateFileA(n, ARG(1), ARG(2), (void*)(uintptr_t)ARG(3), ARG(4), ARG(5), (HANDLE)(uintptr_t)ARG(6));
+    /* The game hides its save (tgfd.dat), then writes it anew. Windows 98 let it;
+     * NT refuses to make a hidden file again unless asked for a hidden one. */
+    DWORD at;
+    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED && ARG(4) == CREATE_ALWAYS &&
+        (at = GetFileAttributesA(n)) != INVALID_FILE_ATTRIBUTES && at & FILE_ATTRIBUTE_HIDDEN)
+        h = CreateFileA(n, ARG(1), ARG(2), (void*)(uintptr_t)ARG(3), ARG(4), ARG(5) | (at & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)),
+                        (HANDLE)(uintptr_t)ARG(6));
     if (h == INVALID_HANDLE_VALUE) fprintf(stderr, "[open-miss] CreateFileA %s (%lu)\n", n, GetLastError());
     RET((uintptr_t)h, 7);
 }
@@ -143,10 +153,17 @@ static void shim_DirectDrawCreate(void) {
  * window goes to present_attach: resizable, F10's menu, F11 and Alt+Enter,
  * its place and size in swracer.ini. gpu3d draws into it at its size, and
  * ours, under the presenter's procedure, tells d3d6 when the size changed.
- * --classic leaves the window as the game made it (MechWarrior 3's host). */
-present_hooks present_title = { .name = "Star Wars Episode I: Racer", .section = "swracer" };
+ * --ddraw leaves the window as the game made it (MechWarrior 3's host). */
+extern int g_wide_on;               /* wide.c */
+static int g_size_w, g_size_h;      /* --size */
+enum { ID_WIDE = 1 };
+static void menu(void* m) { AppendMenuA((HMENU)m, MF_STRING | (g_wide_on ? MF_CHECKED : 0), ID_WIDE, "Widescreen (a wider view)"); }
+static void command(int id) {
+    if (id == ID_WIDE) present_ini_set_int(present_title.section, "widescreen", g_wide_on ^= 1);
+}
+present_hooks present_title = { .name = "Star Wars Episode I: Racer", .section = "swracer", .menu = menu, .command = command };
 static WNDPROC g_game_proc;
-static int g_classic;
+static int g_classic, g_ddraw;      /* --classic, --ddraw */
 static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if ((m == WM_SIZE && wp != SIZE_MINIMIZED) ||
         (m == WM_WINDOWPOSCHANGED && !(((WINDOWPOS*)lp)->flags & SWP_NOSIZE) && !IsIconic(h)))
@@ -157,16 +174,18 @@ static LRESULT CALLBACK host_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 static void attach_window(void) {
     static int done;
     HWND w = (HWND)d3d6_window();
-    if (done || !w || g_classic) return;
+    if (done || !w || g_ddraw) return;
     done = 1;
-    RECT wa, r;   /* the first size: 4:3 at 85% of the work area's height (then the ini's) */
+    RECT wa, r;   /* the first size: 16:9 at 80% of the work area's width (then the ini's) */
     SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
-    int ch = (wa.bottom - wa.top) * 85 / 100;
-    SetRect(&r, 0, 0, ch * 4 / 3, ch);
+    int cw = min((wa.right - wa.left) * 80 / 100, (wa.bottom - wa.top) * 85 / 100 * 16 / 9);
+    if (g_classic) SetRect(&r, 0, 0, 640, 480);
+    else SetRect(&r, 0, 0, cw, cw * 9 / 16);
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     SetWindowPos(w, HWND_NOTOPMOST, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE);
     g_game_proc = (WNDPROC)SetWindowLongPtrA(w, GWLP_WNDPROC, (LONG_PTR)host_wndproc);
     present_attach(w);
+    if (g_size_w) present_resize(g_size_w, g_size_h);
     g_gpu3d.vsync = g_present.vsync;
     GetClientRect(w, &r);
     fprintf(stderr, "[host] the window: %dx%d (F10 settings, F11 fullscreen)\n", (int)r.right, (int)r.bottom);
@@ -175,6 +194,39 @@ static void shim_PeekMessageA(void) {
     attach_window();
     RET(PeekMessageA((LPMSG)(uintptr_t)ARG(0), (HWND)(uintptr_t)ARG(1), ARG(2), ARG(3), ARG(4)), 5);
 }
+
+/* The menus' cursor is the screen's cursor, which on a 640x480 screen was the
+ * game's own place: here it goes through the 4:3 picture in the window. */
+static POINT g_cursor;                  /* behind other windows and headless: where the game or --click put it */
+static int picture(RECT* r) {
+    HWND w = (HWND)d3d6_window();
+    if (g_ddraw || !w || !GetClientRect(w, r) || r->right <= 0 || r->bottom <= 0) return 0;
+    int cw = r->right, ch = r->bottom, pw = min(cw, ch * 4 / 3), ph = min(ch, cw * 3 / 4);
+    SetRect(r, (cw - pw) / 2, (ch - ph) / 2, (cw + pw) / 2, (ch + ph) / 2);
+    MapWindowPoints(w, NULL, (POINT*)r, 2);
+    return r->right > r->left && r->bottom > r->top;
+}
+static int in_front(void) { return !g_headless && GetForegroundWindow() == (HWND)d3d6_window(); }
+static BOOL cursor_get(POINT* p) {
+    RECT r;
+    if (!picture(&r)) return GetCursorPos(p);
+    if (in_front() && GetCursorPos(p)) {
+        g_cursor.x = max(0, min(639, (p->x - r.left) * 640 / (r.right - r.left)));
+        g_cursor.y = max(0, min(479, (p->y - r.top) * 480 / (r.bottom - r.top)));
+    }
+    *p = g_cursor;
+    return TRUE;
+}
+static BOOL cursor_set(int x, int y) {
+    RECT r;
+    if (!picture(&r)) return SetCursorPos(x, y);
+    g_cursor.x = x, g_cursor.y = y;
+    if (in_front())                     /* else the cursor on the screen is the user's */
+        SetCursorPos(r.left + (x * 2 + 1) * (r.right - r.left) / 1280, r.top + (y * 2 + 1) * (r.bottom - r.top) / 960);
+    return TRUE;
+}
+static void shim_GetCursorPos(void) { RET(cursor_get((POINT*)(uintptr_t)ARG(0)), 1); }
+static void shim_SetCursorPos(void) { RET(cursor_set((int)ARG(0), (int)ARG(1)), 2); }
 
 void shim_DirectSoundCreate(void);   /* sound.c: --wav */
 void sound_tap(const char* path);
@@ -261,6 +313,8 @@ static int registry(const char* file) {
 
 static native32_shim_t g_shims[] = {
     { "PeekMessageA", shim_PeekMessageA },
+    { "GetCursorPos", shim_GetCursorPos },
+    { "SetCursorPos", shim_SetCursorPos },
     { "CoCreateInstance", shim_CoCreateInstance },
     { "DSOUND.dll#1", shim_DirectSoundCreate },
     { "WinExec", shim_WinExec },
@@ -401,10 +455,14 @@ static DWORD WINAPI input_thread(LPVOID which) {
         wd_print("[activate] %p at %lu ms\n", (void*)w, GetTickCount() - t0);
     } else {
         LPARAM xy = MAKELPARAM(g_input[i].x, g_input[i].y);
+        cursor_set(g_input[i].x, g_input[i].y);
+        Sleep(200);
         PostMessageA(w, WM_MOUSEMOVE, 0, xy);
         Sleep(100);
+        native32_input_button(0, 1);
         PostMessageA(w, WM_LBUTTONDOWN, MK_LBUTTON, xy);
         Sleep(100);
+        native32_input_button(0, 0);
         PostMessageA(w, WM_LBUTTONUP, 0, xy);
         wd_print("[click] %d,%d at %lu ms\n", g_input[i].x, g_input[i].y, GetTickCount() - t0);
     }
@@ -513,7 +571,11 @@ static void wd_thread(DWORD tid) {
 
 static DWORD WINAPI watchdog(LPVOID unused) {
     (void)unused;
-    Sleep(g_watchdog_s * 1000);
+    for (DWORD s = 0, was = 0; s < g_watchdog_s; s += 10) {   /* and the frame rate on the way */
+        Sleep(min(10, g_watchdog_s - s) * 1000);
+        wd_print("[fps] %lu s: %.1f\n", s + 10, (d3d6_frames() - was) / 10.0);
+        was = d3d6_frames();
+    }
     /* Where every thread is now: a hang inside a native call shows here. */
     wd_print("\n[watchdog] %lu s: in sub_%08X, last native call %s, %u indirect calls\n",
              g_watchdog_s, g_cur_func, g_cur_import, g_icall_count);
@@ -552,7 +614,13 @@ static int host_main(int argc, char** argv) {
     /* A handle of its own for the log: the run loses stderr's (wd_print). */
     DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE), GetCurrentProcess(), &g_wd_err, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--classic")) {   /* as the cards of 1999 drew it: 640x480, 4:3, their filters, no smoothing */
+            g_classic = 1, present_title.section = "classic";   /* a window of its own */
+            g_gpu3d.filter = GPU3D_FILTER_GAME, g_gpu3d.msaa = 1, g_gpu3d.scale = GPU3D_NEAREST;
+        }
     present_load_settings();   /* swracer.ini beside the program; the command line wins */
+    g_wide_on = !g_classic && present_ini_int("swracer", "widescreen", 1);
     for (int i = 1; i < argc; i++) {
         int n = recomp_trace_arg(argc, argv, i);
         if (n) { i += n - 1; continue; }
@@ -568,9 +636,13 @@ static int host_main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--key") && i + 1 < argc && add_input(argv[++i], IN_KEY)) ;
         else if (!strcmp(argv[i], "--click") && i + 1 < argc && add_input(argv[++i], IN_CLICK)) ;
+        else if (!strcmp(argv[i], "--size") && i + 1 < argc && sscanf(argv[i + 1], "%dx%d", &g_size_w, &g_size_h) == 2) i++;
+        else if (!strcmp(argv[i], "--4:3")) g_wide_on = 0;
+        else if (!strcmp(argv[i], "--autopilot")) g_autopilot = 1;
         else if (!strcmp(argv[i], "--native-trace")) native32_trace_native = 1;
         else if (!strcmp(argv[i], "--d3d6-log")) g_d3d6.log = 1;
-        else if (!strcmp(argv[i], "--classic")) g_d3d6.gpu = 0, g_classic = 1;   /* Windows' own DirectDraw and Direct3D */
+        else if (!strcmp(argv[i], "--classic")) continue;
+        else if (!strcmp(argv[i], "--ddraw")) g_d3d6.gpu = 0, g_ddraw = 1, g_wide_on = 0;   /* Windows' own DirectDraw and Direct3D */
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) sound_tap(argv[++i]);
         else if (present_arg(argc, argv, &i)) continue;   /* --fullscreen, --windowed, --vsync 0|1, --no-pad */
         else if (!strcmp(argv[i], "--set") && i + 1 < argc && g_nset < 16) lstrcpynA(g_set[g_nset++], argv[++i], sizeof g_set[0]);
@@ -584,8 +656,8 @@ static int host_main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--callbacks")) native32_trace_callbacks = 1;
         else {
             printf("usage: swracer [--run] [--headless] [--game DIR] [--rebased DIR] [--watchdog S] [--peek VA] [--shot S FILE.bmp]\n"
-                   "              [--key DIK@S[+MS]] [--click X,Y@S] [--activate S] [--set NAME=N]\n"
-                   "              [--d3d6-log] [--wav FILE] [--classic] [--fullscreen] [--native-trace] [--callbacks] [-- \"GUEST ARGS\"]\n"
+                   "              [--key DIK@S[+MS]] [--click X,Y@S] [--activate S] [--autopilot] [--set NAME=N]\n"
+                   "              [--d3d6-log] [--wav FILE] [--classic] [--ddraw] [--4:3] [--size WxH] [--fullscreen] [--native-trace] [--callbacks] [-- \"GUEST ARGS\"]\n"
                    "  without --run: map and bind SWEP1RCR.EXE, then stop (no window)\n");
             recomp_trace_help();
             return argv[i][1] == 'h' || argv[i][2] == 'h' ? 0 : 1;
@@ -604,7 +676,7 @@ static int host_main(int argc, char** argv) {
     for (int i = 1; i < NMODS; i++) native32_hold_range(g_mods[i].base, g_span[i]);
     native32_hold_image(exe, RACER_BASE);
     native32_init();
-    if (!g_classic) present_dpi_aware();
+    if (!g_ddraw) present_dpi_aware();
     native32_on_present(on_present);
     AddVectoredExceptionHandler(0, crash);
     printf("Episode I Racer recomp host%s\n  lifted functions in dispatch: %u\n",
@@ -633,6 +705,7 @@ static int host_main(int argc, char** argv) {
     for (int i = 0; i < g_ninput; i++) CloseHandle(CreateThread(NULL, 0x10000, input_thread, (void*)(intptr_t)i, 0, NULL));
     if (g_ninput) native32_input_synthetic(1);   /* the scripted keys reach DirectInput */
     printf("  entering 0x%08X (%d shots, %d inputs)\n\n", entry, g_shots, g_ninput);
+    input_start(g_ddraw);
     if (!native32_attach_imports(RACER_BASE)) return 1;
     native32_call_guest(entry, 0, NULL);
     printf("\nentry returned eax=%08X\n", g_eax);

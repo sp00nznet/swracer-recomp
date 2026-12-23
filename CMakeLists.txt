@@ -28,6 +28,8 @@ include(${PCRECOMP}/cmake/pcrecomp_gen.cmake)
 add_executable(swracer
   src/runtime/host.c
   src/runtime/sound.c
+  src/runtime/input.c
+  src/runtime/wide.c
   ${PCRECOMP}/runtime/native32/native32.c
   ${PCRECOMP}/runtime/native32/modules32.c
   ${PCRECOMP}/runtime/recomp32/image_loader.c
