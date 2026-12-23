@@ -1,6 +1,10 @@
 # Status
 
-Last updated 2026-12-22.
+Last updated 2026-12-23.
+
+![The Boonta Training Course and Mon Gazza at 16:9, and the results: first](img/widescreen.png)
+
+*1280x720, raced by `--autopilot`.*
 
 ![On the grid, off the line, banking into the pack, fourth](img/race.png)
 
@@ -17,9 +21,16 @@ Left tapped twice. Frames from gpu3d (`--shot`), not the screen.*
 | CD check | passes against the copied disc folder | |
 | Movies | the LucasArts logo and the intro, decoded by the lifted Smush.dll at full speed, with sound | `img/menus.png` |
 | Menus | player, cantina, tournament, vehicle, Main Menu, all by Enter | `img/menus.png` |
-| **Racing** | thrust takes the pod from 0 to 351, Left banks it through the pack from 12th to 4th; it hits the wall where the track turns, as nobody steers there | `img/race.png` |
+| **A full race** | `--autopilot`, three laps of the Boonta Training Course: 1st, 3:48.060, 1,200 truguts | `img/widescreen.png` |
+| **A second track** | Mon Gazza Speedway, from the same run's menus: 39.21, 29.60 and 31.28, 1:40.08 | `img/widescreen.png` |
+| Saves | after a restart the save loads, with race 1's medal and race 2 unlocked; a player can be made and removed | `img/options.png` |
+| Settings | every screen opens (video, audio, joystick, mouse, keyboard, force feedback, load/save); OK keeps the video switches; a race runs with reflections, smoke and lens flares on | `img/options.png` |
+| Widescreen | 1280x720 and about 21:9: more track at the sides, the HUD unstretched | `img/widescreen.png` |
+| Window | on a VM's desktop: F11 to 1280x800 and back, F10 then W turns widescreen off and on in `swracer.ini`, a click opens Settings in the window and in fullscreen (the game's cursor follows the letterbox) | |
+| Xbox pad | a scripted XInput on a VM's desktop: A through the menus to the grid, 0 on the speedometer with the stick and triggers at rest, RT to 300, the stick steers | |
+| `--classic` | a 640x480 picture, 4:3, raced for 15 s | |
 | Sound | the movies, the menus and the race all reach DirectSound: peaks to full scale in every 5 s of a 66 s run | `--wav` |
-| Speed | about 37 frames a second in the race on a VM with no GPU (WARP) | `[shot] ... frames` |
+| Speed | no GPU (WARP): 28 to 34 frames a second in a race at 1280x720, about 37 at 640x480; 10 to 17 with every video switch on, on a slower VM | `[fps]` lines |
 | `--headless` | the whole run above, on a desktop that is never shown | |
 
 The run (66 s; Enter through the menus, then W, with two taps of Left):
@@ -35,12 +46,18 @@ build\swracer.exe --run --headless --watchdog 66 --wav race.wav ^
 
 ## Not tested
 
-- A race to its finish line; any track but the Boonta Training Course.
-- A real GPU, or a person playing. Every run so far was scripted, on a test VM.
-- `Setup.cmd` end to end. `tools/gamefiles.py` was checked: a BIN/CUE gives
-  the same files as the disc.
-- `--classic`; F10 and F11 in this game; saved games; the options screens.
-- Joystick, force feedback, multiplayer.
+- A real GPU, or a person playing. Every run so far was scripted, on a VM.
+- The other 23 tracks, Free Play, buying parts.
+- Force feedback and multiplayer.
+- `--ddraw`; a real Xbox pad; `Setup.cmd` with the installer (it was run from a clone).
+
+## Known faults
+
+- In widescreen the suns stop at the 4:3 picture's edges. The game draws them
+  as 2D sprites, placed and cut in 640x480.
+- F10 has no scaling filters and F12 does nothing here. The 3D is already drawn
+  at the window's size, so there is no picture to scale.
+- Behind another window the game pauses, as it always did.
 
 ## Walls so far
 
@@ -61,6 +78,14 @@ build\swracer.exe --run --headless --watchdog 66 --wav race.wav ^
    (`RECOMP_YIELD_EVERY`).
 6. **"No 3D Hardware Found" when headless.** With no display driver behind the
    desktop, DirectDraw reports no 3D. pcrecomp's `d3d6` reports its own.
+7. **The suns shone through rock.** The game locks its depth buffer and looks at
+   8x8 pixels where a sun should be. Nothing filled that buffer; pcrecomp's
+   `d3d6` now reads the real one back.
+8. **Progress was lost at the next start.** `tgfd.dat` is hidden, and Windows NT
+   refuses to create a hidden file anew without the hidden attribute. The host
+   asks again with it.
+9. **"Not Responding" during the movies.** The game reads no messages while one
+   plays, and Windows covered the window. The host reads them at each frame.
 
 ## Running it on a VM
 

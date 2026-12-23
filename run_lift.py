@@ -27,7 +27,8 @@ OUT = os.path.join(HERE, 'src', 'recomp', 'gen')
 
 # Functions the host wraps: the lift is named lifted_XXXXXXXX, and the host has
 # the sub_XXXXXXXX every caller reaches.
-HOOKS = {0x48FD90: 'the camera frustum (src/runtime/wide.c)'}
+HOOKS = {0x48FD90: 'the camera frustum (src/runtime/wide.c)',
+         0x425070: "a movie's frame (src/runtime/host.c)"}
 
 
 def name_hooks(folder):

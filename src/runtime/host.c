@@ -181,7 +181,6 @@ static void attach_window(void) {
     int cw = min((wa.right - wa.left) * 80 / 100, (wa.bottom - wa.top) * 85 / 100 * 16 / 9);
     if (g_classic) SetRect(&r, 0, 0, 640, 480);
     else SetRect(&r, 0, 0, cw, cw * 9 / 16);
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     SetWindowPos(w, HWND_NOTOPMOST, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE);
     g_game_proc = (WNDPROC)SetWindowLongPtrA(w, GWLP_WNDPROC, (LONG_PTR)host_wndproc);
     present_attach(w);
@@ -192,7 +191,25 @@ static void attach_window(void) {
 }
 static void shim_PeekMessageA(void) {
     attach_window();
-    RET(PeekMessageA((LPMSG)(uintptr_t)ARG(0), (HWND)(uintptr_t)ARG(1), ARG(2), ARG(3), ARG(4)), 5);
+    BOOL got = PeekMessageA((LPMSG)(uintptr_t)ARG(0), (HWND)(uintptr_t)ARG(1), ARG(2), ARG(3), ARG(4));
+    /* Behind another window the game pauses (its frame function becomes an
+     * empty one), and this loop would keep a core busy. */
+    if (!got && MEM32(0x4B7A20) == 0x423CB0) Sleep(10);
+    RET(got, 5);
+}
+
+/* A movie's frame, shown by Smush's callback: the game reads no messages while
+ * one plays, and today's Windows calls such a window "Not Responding" and
+ * covers it. They are read here, so F10, F11 and moving the window work. */
+void lifted_00425070(void);
+void sub_00425070(void) {
+    MSG m;
+    for (int i = 0; i < 64 && PeekMessageA(&m, NULL, 0, 0, PM_NOREMOVE) && m.message != WM_QUIT; i++) {
+        PeekMessageA(&m, NULL, 0, 0, PM_REMOVE);
+        TranslateMessage(&m);
+        DispatchMessageA(&m);
+    }
+    lifted_00425070();
 }
 
 /* The menus' cursor is the screen's cursor, which on a 640x480 screen was the
@@ -677,6 +694,7 @@ static int host_main(int argc, char** argv) {
     native32_hold_image(exe, RACER_BASE);
     native32_init();
     if (!g_ddraw) present_dpi_aware();
+    DisableProcessWindowsGhosting();   /* a track takes longer to load than Windows waits */
     native32_on_present(on_present);
     AddVectoredExceptionHandler(0, crash);
     printf("Episode I Racer recomp host%s\n  lifted functions in dispatch: %u\n",
