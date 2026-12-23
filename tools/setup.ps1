@@ -110,12 +110,12 @@ if (-not (Test-Path (Join-Path $T 'lift\lift32.py'))) {
 $need = @(@('native32', 'runtime\native32\native32.h', 'native32_input_synthetic'),
           @('the shared presenter', 'runtime\present\present_win.c', 'present_attach'),
           @('Direct3D 6 in a window (gpu3d d3d6)', 'runtime\gpu3d\d3d6.c', 'IID_IDirect3D2'),
-          @('a linked-in CRT''s longjmp (branch swracer)', 'tools\lift\drive32.py', 'crt_sjlj'),
-          @('the machine lock''s turns (branch swracer)', 'runtime\native32\native32.c', 'MACH_TURN_US'),
-          @('the pad as a joystick (branch swracer)', 'runtime\native32\native32.h', 'native32_input_joystick'),
-          @('the pad''s joystick hook (branch swracer)', 'runtime\present\present.h', 'present_pad_joystick'),
-          @('the depth buffer read back (branch swracer)', 'runtime\gpu3d\gpu3d.h', 'gpu3d_depth'),
-          @('jump tables kept whole (branch swracer)', 'tools\disasm\disasm32.py', 'func.tables.append'))
+          @('a linked-in CRT''s longjmp', 'tools\lift\drive32.py', 'crt_sjlj'),
+          @('the machine lock''s turns', 'runtime\native32\native32.c', 'MACH_TURN_US'),
+          @('the pad as a joystick', 'runtime\native32\native32.h', 'native32_input_joystick'),
+          @('the pad''s joystick hook', 'runtime\present\present.h', 'present_pad_joystick'),
+          @('the depth buffer read back', 'runtime\gpu3d\gpu3d.h', 'gpu3d_depth'),
+          @('jump tables kept whole', 'tools\disasm\disasm32.py', 'func.tables.append'))
 $missing = @($need | Where-Object {
   $f = Join-Path $Toolkit $_[1]
   -not ((Test-Path $f) -and (Select-String -Path $f -Pattern $_[2] -SimpleMatch -Quiet)) } | ForEach-Object { $_[0] })

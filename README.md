@@ -49,8 +49,8 @@ its files in a folder, or a BIN/CUE or ISO image of it. Nothing from the game
 is in this repository or downloaded for you, and no generated source: the
 lifted C is made on your machine into the gitignored `src/recomp/gen/`.
 
-This needs pcrecomp's `swracer` branch until its fixes are on `main`; Setup
-checks for them and says so if they are missing.
+This needs an up-to-date pcrecomp `main` (23 December 2026 or later); Setup
+checks, and says so if yours is older.
 
 ### The setup script (Windows)
 
