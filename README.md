@@ -121,7 +121,7 @@ linked at `0x10000000`, so each is relocated once, before the lift.
 
 ![Video and joystick settings, the second race unlocked, the end of a race](docs/img/options.png)
 
-![The opening movie, the cantina, the Boonta Training Course, the main menu](docs/img/menus.png)
+![Choosing a vehicle, the cantina, the Boonta Training Course, the main menu](docs/img/menus.png)
 
 ## Documentation
 

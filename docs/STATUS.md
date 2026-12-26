@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-23.
+Last updated 2026-12-25.
 
 ![The Boonta Training Course and Mon Gazza at 16:9, and the results: first](img/widescreen.png)
 
@@ -19,7 +19,7 @@ Left tapped twice. Frames from gpu3d (`--shot`), not the screen.*
 | Build | clang-cl `/O1`, about 25 s | |
 | Binding | 0 unresolved imports in all 4 modules | `[bind]` lines |
 | CD check | passes against the copied disc folder | |
-| Movies | the LucasArts logo and the intro, decoded by the lifted Smush.dll at full speed, with sound | `img/menus.png` |
+| Movies | the LucasArts logo and the intro, decoded by the lifted Smush.dll at full speed, with sound | |
 | Menus | player, cantina, tournament, vehicle, Main Menu, all by Enter | `img/menus.png` |
 | **A full race** | `--autopilot`, three laps of the Boonta Training Course: 1st, 3:48.060, 1,200 truguts | `img/widescreen.png` |
 | **A second track** | Mon Gazza Speedway, from the same run's menus: 39.21, 29.60 and 31.28, 1:40.08 | `img/widescreen.png` |
@@ -28,7 +28,7 @@ Left tapped twice. Frames from gpu3d (`--shot`), not the screen.*
 | Widescreen | 1280x720 and about 21:9: more track at the sides, the HUD unstretched | `img/widescreen.png` |
 | Window | on a VM's desktop: F11 to 1280x800 and back, F10 then W turns widescreen off and on in `swracer.ini`, a click opens Settings in the window and in fullscreen (the game's cursor follows the letterbox) | |
 | Xbox pad | a scripted XInput on a VM's desktop: A through the menus to the grid, 0 on the speedometer with the stick and triggers at rest, RT to 300, the stick steers. Under LT the speed falls faster than coasting (190, 79, 17), but the pod met a wall then, so the brake is likely, not proven | |
-| `Setup.cmd` | from a fresh clone on a test VM, with the disc's files: exit 0 in 3 minutes, all imports bound | |
+| `Setup.cmd` | from a fresh clone on a test VM, with pcrecomp main of 2026-12-25 (`ff7c315`) and a folder holding the `.cue` and `.bin`: exit 0 in three and a half minutes, all imports bound; `--autopilot` then won the Boonta Training Course with that build, 3:46.60 | |
 | `--classic` | a 640x480 picture, 4:3, raced for 15 s | |
 | Sound | the movies, the menus and the race all reach DirectSound: peaks to full scale in every 5 s of a 66 s run | `--wav` |
 | Speed | no GPU (WARP): 28 to 34 frames a second in a race at 1280x720, about 37 at 640x480; 10 to 17 with every video switch on, on a slower VM | `[fps]` lines |
@@ -50,7 +50,7 @@ build\swracer.exe --run --headless --watchdog 66 --wav race.wav ^
 - A real GPU, or a person playing. Every run so far was scripted, on a VM.
 - The other 23 tracks, Free Play, buying parts.
 - Force feedback and multiplayer.
-- `--ddraw`; a real Xbox pad; `Setup.cmd` with the installer (it was run from a clone).
+- `--ddraw`; a real Xbox pad; `Setup.cmd` installing its tools, and the launcher.
 
 ## Known faults
 

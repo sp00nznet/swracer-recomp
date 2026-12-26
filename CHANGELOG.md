@@ -6,6 +6,7 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `launcher/launcher.json` for the recomp launcher; Setup offers to install git.
 - Widescreen (Hor+): the game's camera frustum is widened to the window's shape;
   the HUD, menus and movies stay 4:3. F10 "Widescreen", `--4:3`.
 - An Xbox pad as the game's DirectInput joystick, analog, through
