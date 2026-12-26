@@ -6,11 +6,11 @@ game.
 
 *Star Wars Episode I: Racer* is © 1999 Lucasfilm Ltd. and LucasArts
 Entertainment Company LLC. A3D is Aureal Semiconductor's, IFORCE2 Immersion
-Corporation's. Their executables, DLLs, models, textures, movies and sounds
-are not in this repository and are excluded by `.gitignore`. This project is
+Corporation's. Their executables, DLLs, disc images, models, textures, movies
+and sounds are not in this repository and are excluded by `.gitignore`. This project is
 not affiliated with or endorsed by any of them.
 
-- You need your own copy of the disc. `tools/gamefiles.py` copies its `gnome\`
+- You need your own, legally obtained copy of the disc. `tools/gamefiles.py` copies its `gnome\`
   folder into `game\`.
 - The CD check is answered by giving your own copy of the disc's files as the
   CD: a CD-ROM drive type, the disc's label, and files that can't be written.

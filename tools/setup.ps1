@@ -102,7 +102,13 @@ if ((Exec ($pyargs + @('-c', 'import pefile, capstone'))) -ne 0) {
 
 if (-not (Test-Path (Join-Path $T 'lift\lift32.py'))) {
   Say "  The pcrecomp toolkit is not beside this folder ($Toolkit)."
-  if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "git is needed to fetch pcrecomp. Install Git for Windows, then run Setup.cmd again." }
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    if (-not (Ask "  git is needed to fetch it. Install Git for Windows now (winget, about 60 MB)?")) { Fail "git is needed to fetch pcrecomp." }
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Fail "winget is missing. Install Git for Windows yourself." }
+    Exec @('winget', 'install', '-e', '--id', 'Git.Git', '--accept-package-agreements', '--accept-source-agreements') | Out-Null
+    Refresh-Path
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "Git did not install. Install Git for Windows yourself." }
+  }
   if (-not (Ask "  Download it now (git, about 20 MB)?")) { Fail "pcrecomp is required at $Toolkit." }
   Run "Cloning pcrecomp" @('git', 'clone', '--depth', '1', 'https://github.com/sp00nznet/pcrecomp', $Toolkit)
 }
@@ -161,7 +167,7 @@ if ((Test-Path 'game\gnome\SWEP1RCR.EXE') -and (Test-Path 'game\gnome\data\confi
   }
   # A folder holding the image (the launcher's pick): the image in it.
   if ($Disc -and (Test-Path $Disc -PathType Container) -and -not (Test-Path (Join-Path $Disc 'gnome\SWEP1RCR.EXE'))) {
-    $img = Get-ChildItem $Disc -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.cue', '.iso' } |
+    $img = Get-ChildItem $Disc -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.cue', '.iso' } |
            Sort-Object Extension | Select-Object -First 1
     if ($img) { $Disc = $img.FullName; Say "  The image: $Disc" }
   }

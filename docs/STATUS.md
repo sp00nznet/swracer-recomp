@@ -16,7 +16,7 @@ Left tapped twice. Frames from gpu3d (`--shot`), not the screen.*
 | Step | State | Evidence |
 |---|---|---|
 | Rebase + catalog + lift | 4 modules, 7,960 entries (4,585 bodies, 3,375 alias stubs), 0 errors; unimplemented: `fnstenv`/`fldenv` 2+2 in a3dapi | `run_lift.py` |
-| Build | clang-cl `/O1`, about 25 s | `build-farm-swracer/swracer.exe` |
+| Build | clang-cl `/O1`, about 25 s | |
 | Binding | 0 unresolved imports in all 4 modules | `[bind]` lines |
 | CD check | passes against the copied disc folder | |
 | Movies | the LucasArts logo and the intro, decoded by the lifted Smush.dll at full speed, with sound | `img/menus.png` |
@@ -87,8 +87,3 @@ build\swracer.exe --run --headless --watchdog 66 --wav race.wav ^
    asks again with it.
 9. **"Not Responding" during the movies.** The game reads no messages while one
    plays, and Windows covered the window. The host reads them at each frame.
-
-## Running it on a VM
-
-Direct3D 11 makes no swap chain in session 0 (plain SSH), so start the build
-from the logged-on session, for example with a scheduled task.

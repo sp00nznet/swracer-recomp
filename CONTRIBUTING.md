@@ -1,5 +1,7 @@
 # Contributing
 
+Issues and pull requests are welcome.
+
 - Never commit game files: nothing from `game\` or `work\`, and no lifted C
   (`src/recomp/gen/`). `.gitignore` covers them; check `git status` anyway.
 - No code or data from the projects in
@@ -7,6 +9,7 @@
   is MIT.
 - No IDA or other commercial tools; pcrecomp's own pipeline only.
 - Fixes that help other recomps go to pcrecomp, not here.
+- Contributions must be your own work or MIT-compatible.
 - Screenshots come from `--shot`, never from the screen.
 
 Before a pull request:

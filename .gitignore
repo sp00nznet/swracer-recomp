@@ -50,7 +50,6 @@ setup.log
 *.bin
 *.BIN
 *.cfg
-kpconsole*
 cd/
 *.vol
 *.VOL

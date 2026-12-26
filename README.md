@@ -102,7 +102,9 @@ lens flares are off until you turn them on: Settings, Video Settings.
 **Two races run to the finish, with sound.** `--autopilot` won the Boonta
 Training Course (3:48.06) and then Mon Gazza Speedway (1:40.08), three laps
 each, and the progress was there after a restart. Every settings screen opens.
-Nobody has played it by hand on a real GPU yet. Details and evidence:
+All of it was
+done by script, on test machines without a graphics card: nobody has played it by
+hand or listened to it yet. Details and evidence:
 **[docs/STATUS.md](docs/STATUS.md)**.
 
 | Module | Base | Entries | What it is |
@@ -129,6 +131,9 @@ linked at `0x10000000`, so each is relocated once, before the lift.
 - [CONTRIBUTING.md](CONTRIBUTING.md), [NOTICE.md](NOTICE.md).
 
 ## Contributors
+
+See [CONTRIBUTORS.md](CONTRIBUTORS.md) for who did what, and
+[CONTRIBUTING.md](CONTRIBUTING.md) before you send something.
 
 Star Wars Episode I: Racer by LucasArts. The host follows our Recoil recomp.
 
